@@ -68,7 +68,7 @@ contract HookInteraction is BaseScript {
         // Step 1: Deploy hook (or use existing)
         address hookAddress = vm.envOr("HOOK_ADDRESS", address(0));
         if (hookAddress == address(0)) {
-            hookAddress = _deployHook();
+            hookAddress = _deployHookViaCREATE2();
         } else {
             console.log("Using existing hook:", hookAddress);
         }
@@ -105,25 +105,33 @@ contract HookInteraction is BaseScript {
         vm.stopBroadcast();
     }
 
-    /// @notice Deploy hook with CREATE2 address mining
-    function _deployHook() internal returns (address hookAddress) {
+    /// @notice Deploy hook via CREATE2 deployer
+    function _deployHookViaCREATE2() internal returns (address hookAddress) {
         console.log("Deploying new hook...");
 
         uint160 flags = uint160(Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG);
+        bytes memory creationCode = type(TheHook).creationCode;
+        bytes memory constructorArgs = abi.encode(address(poolManager));
 
-        (address minedHookAddress, bytes32 salt) = HookMiner.find(
-            CREATE2_DEPLOYER,
-            flags,
-            type(TheHook).creationCode,
-            abi.encode(address(poolManager))
-        );
+        (hookAddress,) = HookMiner.find(CREATE2_DEPLOYER, flags, creationCode, constructorArgs);
+        console.log("Mined hook address:", hookAddress);
 
-        console.log("Mined hook address:", minedHookAddress);
+        // Check if already deployed
+        if (hookAddress.code.length > 0) {
+            console.log("Hook already deployed at:", hookAddress);
+            return hookAddress;
+        }
 
-        TheHook deployedHook = new TheHook{salt: salt}(poolManager);
-        hookAddress = address(deployedHook);
+        // Deploy through CREATE2 deployer
+        bytes32 salt;
+        (hookAddress, salt) = HookMiner.find(CREATE2_DEPLOYER, flags, creationCode, constructorArgs);
+        console.log("Salt:", uint256(salt));
 
-        require(hookAddress == minedHookAddress, "Hook address mismatch");
+        bytes memory bytecode = abi.encodePacked(creationCode, constructorArgs);
+        (bool success,) = CREATE2_DEPLOYER.call(abi.encodePacked(salt, bytecode));
+        require(success, "CREATE2 deployment failed");
+        require(hookAddress.code.length > 0, "Hook deployment failed");
+
         console.log("Hook deployed at:", hookAddress);
     }
 
@@ -225,13 +233,13 @@ contract HookInteraction is BaseScript {
         _swap(true, SWAP_AMOUNT);
         _logFeeState();
 
-        // Advance block to trigger fee recalculation
-        // Note: vm.roll only works in tests, on real network we'd need to wait for next block
+        // Swap 2: Same direction
         console.log("");
         console.log("Swap 2: Same direction (should have HIGHER fee - following trend)");
         _swap(true, SWAP_AMOUNT);
         _logFeeState();
 
+        // Swap 3: Opposite direction
         console.log("");
         console.log("Swap 3: Opposite direction (should have LOWER fee - against trend)");
         _swap(false, SWAP_AMOUNT);
@@ -239,17 +247,12 @@ contract HookInteraction is BaseScript {
     }
 
     /// @notice Execute a swap
-    /// @param zeroForOne Direction of the swap
-    /// @param amount Amount to swap
     function _swap(bool zeroForOne, uint256 amount) internal {
         IUniswapV4Router04 router = IUniswapV4Router04(payable(swapRouter));
 
-        // Calculate limits
-        uint256 amountOutMin = 0; // Accept any output for testing
-
         BalanceDelta delta = router.swapExactTokensForTokens(
             amount,
-            amountOutMin,
+            0, // amountOutMin - accept any for testing
             zeroForOne,
             poolKey,
             bytes(""), // hookData

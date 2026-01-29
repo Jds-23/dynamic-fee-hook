@@ -33,21 +33,31 @@ contract DeployHook is Script {
         uint160 flags = uint160(Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG);
 
         // Step 2: Mine for valid hook address
+        bytes memory creationCode = type(TheHook).creationCode;
+        bytes memory constructorArgs = abi.encode(poolManagerAddress);
+
         (address hookAddress, bytes32 salt) = HookMiner.find(
             CREATE2_DEPLOYER,
             flags,
-            type(TheHook).creationCode,
-            abi.encode(poolManagerAddress)
+            creationCode,
+            constructorArgs
         );
 
         console.log("Found hook address:", hookAddress);
         console.log("Using salt:", uint256(salt));
 
-        // Step 3: Deploy hook with mined salt
-        TheHook hook = new TheHook{salt: salt}(manager);
+        // Step 3: Deploy hook through CREATE2 deployer contract
+        bytes memory bytecode = abi.encodePacked(creationCode, constructorArgs);
+        bytes memory payload = abi.encodePacked(salt, bytecode);
 
-        require(address(hook) == hookAddress, "Hook address mismatch");
-        console.log("Hook deployed at:", address(hook));
+        (bool success,) = CREATE2_DEPLOYER.call(payload);
+        require(success, "CREATE2 deployment failed");
+
+        // Verify deployment
+        require(hookAddress.code.length > 0, "Hook deployment failed - no code at address");
+        console.log("Hook deployed at:", hookAddress);
+
+        TheHook hook = TheHook(hookAddress);
 
         // Step 4: Order tokens (token0 must be < token1)
         Currency currency0;

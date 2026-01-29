@@ -23,7 +23,7 @@ contract DeployHookSepolia is BaseScript {
         _initAddresses();
         _setupDeployer();
 
-        // Get token addresses from environment (or use provided ones)
+        // Get token addresses from environment
         address token0Address = vm.envOr("TOKEN0", address(0));
         address token1Address = vm.envOr("TOKEN1", address(0));
 
@@ -35,55 +35,71 @@ contract DeployHookSepolia is BaseScript {
 
         vm.startBroadcast(deployerPrivateKey);
 
-        // Step 1: Define hook flags (beforeInitialize + beforeSwap)
-        uint160 flags = uint160(Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG);
+        // Deploy hook through CREATE2
+        hookAddress = _deployHookViaCREATE2();
 
-        // Step 2: Mine for valid hook address using CREATE2
-        console.log("Mining for valid hook address...");
-        (address minedHookAddress, bytes32 salt) = HookMiner.find(
-            CREATE2_DEPLOYER,
-            flags,
-            type(TheHook).creationCode,
-            abi.encode(address(poolManager))
-        );
+        // Initialize pool
+        poolId = _initializePool(hookAddress, token0Address, token1Address);
 
-        console.log("Found hook address:", minedHookAddress);
-        console.log("Using salt:", uint256(salt));
+        vm.stopBroadcast();
 
-        // Step 3: Deploy hook with mined salt
-        TheHook hook = new TheHook{salt: salt}(poolManager);
-        hookAddress = address(hook);
-
-        require(hookAddress == minedHookAddress, "Hook address mismatch - mining failed");
-        console.log("Hook deployed successfully at:", hookAddress);
-
-        // Step 4: Order tokens correctly
-        (Currency currency0, Currency currency1) = _orderCurrencies(token0Address, token1Address);
-
-        // Step 5: Create pool key with dynamic fees
-        PoolKey memory key = PoolKey({
-            currency0: currency0,
-            currency1: currency1,
-            fee: LPFeeLibrary.DYNAMIC_FEE_FLAG, // Enable dynamic fees
-            tickSpacing: 120,
-            hooks: IHooks(hookAddress)
-        });
-
-        // Step 6: Initialize pool
-        console.log("Initializing pool...");
-        poolManager.initialize(key, SQRT_PRICE_1_1);
-        poolId = key.toId();
-
+        // Log summary
         console.log("");
         console.log("=== Deployment Summary ===");
         console.log("Hook Address:", hookAddress);
         console.log("Pool ID:", uint256(PoolId.unwrap(poolId)));
-        console.log("Currency0:", Currency.unwrap(currency0));
-        console.log("Currency1:", Currency.unwrap(currency1));
-        console.log("Fee: Dynamic (DYNAMIC_FEE_FLAG)");
-        console.log("Tick Spacing: 120");
-        console.log("");
+    }
 
-        vm.stopBroadcast();
+    /// @notice Deploy hook via CREATE2 deployer
+    function _deployHookViaCREATE2() internal returns (address hookAddress) {
+        console.log("Mining for valid hook address...");
+
+        uint160 flags = uint160(Hooks.BEFORE_INITIALIZE_FLAG | Hooks.BEFORE_SWAP_FLAG);
+        bytes memory creationCode = type(TheHook).creationCode;
+        bytes memory constructorArgs = abi.encode(address(poolManager));
+
+        (hookAddress,) = HookMiner.find(CREATE2_DEPLOYER, flags, creationCode, constructorArgs);
+        console.log("Found hook address:", hookAddress);
+
+        // Check if already deployed
+        if (hookAddress.code.length > 0) {
+            console.log("Hook already deployed at:", hookAddress);
+            return hookAddress;
+        }
+
+        // Deploy through CREATE2 deployer
+        bytes32 salt;
+        (hookAddress, salt) = HookMiner.find(CREATE2_DEPLOYER, flags, creationCode, constructorArgs);
+
+        bytes memory bytecode = abi.encodePacked(creationCode, constructorArgs);
+        (bool success,) = CREATE2_DEPLOYER.call(abi.encodePacked(salt, bytecode));
+        require(success, "CREATE2 deployment failed");
+        require(hookAddress.code.length > 0, "Hook deployment failed");
+
+        console.log("Hook deployed at:", hookAddress);
+    }
+
+    /// @notice Initialize pool with the hook
+    function _initializePool(address hookAddress, address token0Address, address token1Address)
+        internal
+        returns (PoolId poolId)
+    {
+        // Order tokens
+        (Currency currency0, Currency currency1) = _orderCurrencies(token0Address, token1Address);
+
+        // Create pool key
+        PoolKey memory key = PoolKey({
+            currency0: currency0,
+            currency1: currency1,
+            fee: LPFeeLibrary.DYNAMIC_FEE_FLAG,
+            tickSpacing: 120,
+            hooks: IHooks(hookAddress)
+        });
+
+        // Initialize pool
+        console.log("Initializing pool...");
+        poolManager.initialize(key, SQRT_PRICE_1_1);
+        poolId = key.toId();
+        console.log("Pool initialized!");
     }
 }

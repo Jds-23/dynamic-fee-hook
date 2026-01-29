@@ -1,3 +1,5 @@
 HOOK.md
 cache/
 out/
+broadcast/
+.env
