@@ -13,8 +13,8 @@ import {FullMath} from "v4-core/libraries/FullMath.sol";
 import {SwapParams} from "v4-core/types/PoolOperation.sol";
 
 /// @title TheHook - Asymmetric Dynamic Fee Hook
-/// @notice Implements dynamic fees that charge higher fees to trades following the price trend
-///         (likely arbitrage) and lower fees to trades going against the trend (likely retail flow)
+/// @notice Implements dynamic fees that penalize trades continuing the recent price direction
+///         (pushing toward inefficiency) and discount trades reversing it (restoring efficiency)
 contract TheHook is BaseHook {
     using LPFeeLibrary for uint24;
     using PoolIdLibrary for PoolKey;
@@ -136,25 +136,25 @@ contract TheHook is BaseHook {
         uint24 fee = BASE_FEE;
 
         // Asymmetric fee logic:
-        // - Trades following the trend (arbitrage) pay MORE
-        // - Trades against the trend (retail) pay LESS
+        // - Trades continuing the price direction pay MORE (penalty: pushes toward inefficiency)
+        // - Trades reversing the price direction pay LESS (discount: restores efficiency)
         if (params.zeroForOne) {
             // Selling token0 for token1 (price decreases)
             if (poolToCurrentFeeDeltaSign[poolId] == -1) {
-                // Price was decreasing, this trade continues the trend
-                fee = fee + poolToCurrentFeeDelta[poolId]; // Higher fee
+                // Price was decreasing, this trade continues → penalty
+                fee = fee + poolToCurrentFeeDelta[poolId];
             } else {
-                // Price was increasing, this trade reverses
-                fee = fee - poolToCurrentFeeDelta[poolId]; // Lower fee
+                // Price was increasing, this trade reverses → discount
+                fee = fee - poolToCurrentFeeDelta[poolId];
             }
         } else {
             // Selling token1 for token0 (price increases)
             if (poolToCurrentFeeDeltaSign[poolId] == 1) {
-                // Price was increasing, this trade continues the trend
-                fee = fee + poolToCurrentFeeDelta[poolId]; // Higher fee
+                // Price was increasing, this trade continues → penalty
+                fee = fee + poolToCurrentFeeDelta[poolId];
             } else {
-                // Price was decreasing, this trade reverses
-                fee = fee - poolToCurrentFeeDelta[poolId]; // Lower fee
+                // Price was decreasing, this trade reverses → discount
+                fee = fee - poolToCurrentFeeDelta[poolId];
             }
         }
 
